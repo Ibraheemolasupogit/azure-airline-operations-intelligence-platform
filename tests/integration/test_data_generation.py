@@ -14,6 +14,7 @@ from airline_operations_intelligence.data_generation.writers import sha256_file
 
 REQUIRED_DATASETS = {
     "flight_schedule.csv",
+    "schedule_capacity_summary.csv",
     "passenger_demand.csv",
     "weather_events.csv",
     "aircraft_health.jsonl",

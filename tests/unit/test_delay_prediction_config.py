@@ -15,7 +15,7 @@ def test_delay_prediction_config_loads_ci_profile() -> None:
     config = load_delay_prediction_config("configs/delay_prediction_ci.yaml")
 
     assert config.settings.target == "departure_delay_15_flag"
-    assert config.settings.delay_threshold_minutes == 75
+    assert config.settings.delay_threshold_minutes == 15
     assert "logistic_regression" in config.settings.enabled_models
 
 

@@ -11,14 +11,22 @@ Configuration values are validated for dates, positive counts, probabilities, du
 codes, duplicate aircraft IDs, route airport references, supported aircraft types, seating
 capacity, sensor ranges, and output-root boundaries.
 
-### Aircraft scheduling
+### Aircraft scheduling (E02)
 
-Flight times are generated with **global per-aircraft availability** so assignments do not
-overlap (aligned with validation rule FS-010). Optional `generation.operating_window_hours`
-limits how far beyond each operating day’s anchor departures may be placed; when the fleet
-cannot satisfy `flights_per_day` inside that window, the manifest records an explicit capacity
-warning and schedules fewer rows. The development profile sets `operating_window_hours: null` so
-long-haul mixes can complete the requested daily flight count without weakening validation.
+Flight times use **global per-aircraft availability** (FS-010), **origin-local operating windows**
+(airport IANA timezones), and **rotation continuity** (each leg departs from the prior arrival
+airport). `operating_date` is the origin-local departure date; `utc_departure_date` and
+`requested_operating_date` are explicit for analytics and capacity accounting. Unschedulable demand
+is summarised in `schedule_capacity_summary.csv`. Set `generation.enterprise_extensions: true` for
+additive enterprise datasets (development and enterprise profiles).
+
+### Delay outcomes (E02 closeout)
+
+`delay_history.csv` derives departure delay from synthetic weather, airport events, aircraft
+health, crew risk, and reactionary propagation from prior legs (with ground-time reset ≥ 90 minutes).
+There is **no** deterministic on-time quota. The CI profile dampens driver amplification via
+`operational_scale` so monitoring and delay-prediction smoke tests retain both delay classes without
+changing evaluation partitions.
 
 ## Generate Data
 

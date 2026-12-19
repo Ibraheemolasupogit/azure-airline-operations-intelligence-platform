@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from datetime import date, datetime
 from typing import cast
+from zoneinfo import ZoneInfo
 
+from airline_operations_intelligence.data_generation.airport_time import origin_local_departure_date
 from airline_operations_intelligence.ingestion.normalization import normalize_record
 from airline_operations_intelligence.ingestion.readers import count_source_rows
 from airline_operations_intelligence.validation.config import ValidationConfig
@@ -29,11 +31,12 @@ def validate_source_records(
 ) -> tuple[dict[str, DatasetValidationOutput], list[ValidationResult]]:
     """Execute schema, primary-key, business, and relationship validation."""
     contracts = contracts_by_name()
+    active = {name: contracts[name] for name in sorted(raw_records) if name in contracts}
     outputs: dict[str, DatasetValidationOutput] = {}
     dataset_level_results = _manifest_results(source_run, raw_records, config, timestamp_utc)
     normalized_by_dataset: dict[str, list[NormalizedRecord]] = {}
     record_results: dict[tuple[str, int], list[ValidationResult]] = defaultdict(list)
-    for dataset, contract in contracts.items():
+    for dataset, contract in active.items():
         normalized_records = []
         results = _schema_results(contract, raw_records[dataset], config, timestamp_utc)
         for result in results:
@@ -57,18 +60,18 @@ def validate_source_records(
                 )
                 record_results[(dataset, raw.row_number)].append(result)
         normalized_by_dataset[dataset] = normalized_records
-    for dataset, contract in contracts.items():
+    for dataset, contract in active.items():
         for result in _primary_key_results(contract, normalized_by_dataset[dataset], timestamp_utc):
             if result.row_number is not None:
                 record_results[(dataset, result.row_number)].append(result)
-    for dataset, contract in contracts.items():
+    for dataset, contract in active.items():
         for result in _business_results(contract, normalized_by_dataset, source_run, config, timestamp_utc):
             if result.row_number is not None:
                 record_results[(dataset, result.row_number)].append(result)
     for result in _relationship_results(normalized_by_dataset, source_run, timestamp_utc):
         if result.row_number is not None:
             record_results[(result.dataset, result.row_number)].append(result)
-    for dataset in contracts:
+    for dataset in active:
         dataset_results = []
         valid_records = []
         quarantined_records = []
@@ -277,6 +280,10 @@ def _business_results(
         return _delay_rules(data, config, timestamp_utc)
     if contract.filename == "airport_events.jsonl":
         return _airport_event_rules(data[contract.filename], timestamp_utc)
+    if contract.filename == "schedule_capacity_summary.csv":
+        return _schedule_capacity_rules(data[contract.filename], timestamp_utc)
+    if contract.filename == "fare_revenue.csv" and "flight_schedule.csv" in data:
+        return _fare_revenue_rules(data[contract.filename], data["flight_schedule.csv"], timestamp_utc)
     return []
 
 
@@ -339,11 +346,51 @@ def _flight_schedule_rules(
                         timestamp_utc,
                     )
                 )
+        if dep is not None:
+            origin_tz_value = record.data.get("origin_timezone")
+            if isinstance(origin_tz_value, str) and origin_tz_value:
+                origin_tz = ZoneInfo(origin_tz_value)
+                local_op = origin_local_departure_date(dep, origin_tz)
+                declared = _date(record.data["operating_date"])
+                if declared is not None and declared != local_op:
+                    results.append(
+                        _failure(
+                            "FS-011",
+                            record,
+                            "operating_date",
+                            "operating_date equals origin-local departure date",
+                            timestamp_utc,
+                        )
+                    )
+            utc_declared = _date(record.data.get("utc_departure_date"))
+            if utc_declared is not None and utc_declared != dep.date():
+                results.append(
+                    _failure(
+                        "FS-012",
+                        record,
+                        "utc_departure_date",
+                        "utc_departure_date equals UTC departure calendar date",
+                        timestamp_utc,
+                    )
+                )
+            requested = _date(record.data.get("requested_operating_date"))
+            declared = _date(record.data["operating_date"])
+            if requested is not None and declared is not None and requested != declared:
+                results.append(
+                    _failure(
+                        "FS-013",
+                        record,
+                        "requested_operating_date",
+                        "scheduled flight aligns with requested operating day",
+                        timestamp_utc,
+                    )
+                )
         if record.data.get("aircraft_id") is not None:
             by_aircraft[str(record.data["aircraft_id"])].append(record)
     for aircraft_records in by_aircraft.values():
         ordered = sorted(aircraft_records, key=lambda item: str(item.data["scheduled_departure_utc"]))
         previous_arrival: datetime | None = None
+        previous_destination: str | None = None
         for record in ordered:
             departure = _dt(record.data["scheduled_departure_utc"])
             arrival = _dt(record.data["scheduled_arrival_utc"])
@@ -351,8 +398,59 @@ def _flight_schedule_rules(
                 results.append(
                     _failure("FS-010", record, "aircraft_id", "aircraft flights do not overlap", timestamp_utc)
                 )
+            if previous_destination is not None and str(record.data["origin_airport"]) != previous_destination:
+                results.append(
+                    _failure(
+                        "FS-014",
+                        record,
+                        "origin_airport",
+                        "aircraft departs from prior arrival airport (rotation continuity)",
+                        timestamp_utc,
+                    )
+                )
             if arrival is not None:
                 previous_arrival = arrival
+            previous_destination = str(record.data["destination_airport"])
+    return results
+
+
+def _schedule_capacity_rules(records: list[NormalizedRecord], timestamp_utc: str) -> list[ValidationResult]:
+    results: list[ValidationResult] = []
+    for record in records:
+        requested = int(record.data["flights_requested"] or 0)
+        scheduled = int(record.data["flights_scheduled"] or 0)
+        unscheduled = int(record.data["flights_unscheduled"] or 0)
+        if requested != scheduled + unscheduled:
+            results.append(
+                _failure(
+                    "SCS-001",
+                    record,
+                    "flights_requested",
+                    "requested equals scheduled plus unscheduled",
+                    timestamp_utc,
+                )
+            )
+    return results
+
+
+def _fare_revenue_rules(
+    records: list[NormalizedRecord],
+    flights: list[NormalizedRecord],
+    timestamp_utc: str,
+) -> list[ValidationResult]:
+    results: list[ValidationResult] = []
+    by_flight = {str(row.data["flight_id"]): row for row in flights}
+    for record in records:
+        flight = by_flight.get(str(record.data["flight_id"]))
+        if flight and record.data["operating_date"] != flight.data["operating_date"]:
+            results.append(
+                _failure("FR-001", record, "operating_date", "operating_date agrees with linked flight", timestamp_utc)
+            )
+        passenger = float(record.data["passenger_revenue_usd"] or 0)
+        ancillary = float(record.data["ancillary_revenue_usd"] or 0)
+        total = float(record.data["total_revenue_usd"] or 0)
+        if abs(total - (passenger + ancillary)) > 0.05:
+            results.append(_failure("FR-002", record, "total_revenue_usd", "total revenue reconciles", timestamp_utc))
     return results
 
 
@@ -362,6 +460,8 @@ def _passenger_demand_rules(
     timestamp_utc: str,
 ) -> list[ValidationResult]:
     results: list[ValidationResult] = []
+    if "flight_schedule.csv" not in data or "passenger_demand.csv" not in data:
+        return results
     flights = {str(row.data["flight_id"]): row for row in data["flight_schedule.csv"]}
     by_flight = _group_by(data["passenger_demand.csv"], "flight_id")
     for record in data["passenger_demand.csv"]:
@@ -680,6 +780,8 @@ def _relationship_results(
     airports = {airport["code"] for airport in reference["airports"]}
     fleet = {aircraft["aircraft_id"] for aircraft in reference["fleet"]}
     routes = {route["route_id"] for route in reference["routes"]}
+    if "flight_schedule.csv" not in data:
+        return results
     flight_ids = {str(record.data["flight_id"]) for record in data["flight_schedule.csv"]}
     for dataset, field, allowed, rule_id in (
         ("flight_schedule.csv", "origin_airport", airports, "REL-001"),
@@ -690,6 +792,8 @@ def _relationship_results(
         ("airport_events.jsonl", "airport_code", airports, "REL-006"),
         ("aircraft_health.jsonl", "aircraft_id", fleet, "REL-007"),
     ):
+        if dataset not in data:
+            continue
         for record in data[dataset]:
             if record.data[field] not in allowed:
                 results.append(_failure(rule_id, record, field, "foreign key resolves", timestamp_utc))
@@ -699,6 +803,8 @@ def _relationship_results(
         ("delay_history.csv", "REL-012"),
         ("aircraft_health.jsonl", "REL-013"),
     ):
+        if dataset not in data:
+            continue
         for record in data[dataset]:
             if str(record.data["flight_id"]) not in flight_ids:
                 results.append(_failure(rule_id, record, "flight_id", "flight foreign key resolves", timestamp_utc))
@@ -708,6 +814,8 @@ def _relationship_results(
         ("delay_history.csv", "REL-022"),
         ("aircraft_health.jsonl", "REL-023"),
     ):
+        if dataset not in data:
+            continue
         seen = {str(record.data["flight_id"]) for record in data[dataset]}
         missing = sorted(flight_ids - seen)
         for flight_id in missing:

@@ -7,10 +7,19 @@ replacement for the governed validation pipeline planned for Milestone 3.
 from __future__ import annotations
 
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from airline_operations_intelligence.common.exceptions import GenerationInvariantError
+from airline_operations_intelligence.data_generation.airport_time import origin_local_departure_date
 from airline_operations_intelligence.data_generation.config import GenerationConfig
 from airline_operations_intelligence.data_generation.models import Dataset
+
+ALLOW_EMPTY_DATASETS = frozenset(
+    {
+        "maintenance_events.csv",
+        "operational_disruptions.csv",
+    }
+)
 
 
 def check_generation_invariants(config: GenerationConfig, datasets: list[Dataset]) -> None:
@@ -18,9 +27,10 @@ def check_generation_invariants(config: GenerationConfig, datasets: list[Dataset
     by_name = {dataset.filename: dataset for dataset in datasets}
     failures: list[str] = []
     for dataset in datasets:
-        if not dataset.records:
+        if not dataset.records and dataset.filename not in ALLOW_EMPTY_DATASETS:
             failures.append(f"{dataset.filename} has no rows.")
-        _check_unique_primary_key(dataset, failures)
+        if dataset.records:
+            _check_unique_primary_key(dataset, failures)
 
     schedule = by_name["flight_schedule.csv"]
     flight_ids = {str(row["flight_id"]) for row in schedule.records}
@@ -28,6 +38,11 @@ def check_generation_invariants(config: GenerationConfig, datasets: list[Dataset
     airports = config.airport_codes
     route_pairs = {str(route["route_id"]): (str(route["origin"]), str(route["destination"])) for route in config.routes}
     _check_aircraft_schedule_non_overlap(schedule, failures)
+    _check_aircraft_rotation(schedule, failures)
+    _check_operating_date_semantics(schedule, failures)
+    capacity_summary = by_name.get("schedule_capacity_summary.csv")
+    if capacity_summary is not None:
+        _check_capacity_summary(capacity_summary, failures)
     for row in schedule.records:
         if row["origin_airport"] == row["destination_airport"]:
             failures.append("Schedule contains identical origin and destination.")
@@ -61,12 +76,12 @@ def check_generation_invariants(config: GenerationConfig, datasets: list[Dataset
     for row in by_name["passenger_demand.csv"].records:
         booked = int(str(row["booked_passengers"]))
         expected = int(str(row["expected_final_passengers"]))
-        capacity = int(str(row["seat_capacity"]))
+        seat_capacity = int(str(row["seat_capacity"]))
         if booked > expected:
             failures.append(f"Booked passengers exceed expected final passengers for {row['flight_id']}.")
-        if expected > int(capacity * config.settings.max_overbooking_ratio):
+        if expected > int(seat_capacity * config.settings.max_overbooking_ratio):
             failures.append(f"Expected passengers exceed overbooking limit for {row['flight_id']}.")
-        if round(expected / capacity, 4) != float(str(row["load_factor"])):
+        if round(expected / seat_capacity, 4) != float(str(row["load_factor"])):
             failures.append(f"Load factor mismatch for {row['flight_id']}.")
 
     if failures:
@@ -106,3 +121,40 @@ def _check_flight_foreign_key(dataset: Dataset, flight_ids: set[str], failures: 
 
 def _parse_time(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _check_operating_date_semantics(schedule: Dataset, failures: list[str]) -> None:
+    for row in schedule.records:
+        departure = _parse_time(str(row["scheduled_departure_utc"]))
+        origin_tz = ZoneInfo(str(row["origin_timezone"]))
+        local_date = origin_local_departure_date(departure, origin_tz)
+        if str(row["operating_date"]) != local_date.isoformat():
+            failures.append(f"operating_date mismatch for {row['flight_id']}.")
+        if str(row["utc_departure_date"]) != departure.date().isoformat():
+            failures.append(f"utc_departure_date mismatch for {row['flight_id']}.")
+        if str(row.get("requested_operating_date", row["operating_date"])) != str(row["operating_date"]):
+            failures.append(f"requested_operating_date mismatch for {row['flight_id']}.")
+
+
+def _check_aircraft_rotation(schedule: Dataset, failures: list[str]) -> None:
+    from airline_operations_intelligence.data_generation.models import Record
+
+    by_aircraft: dict[str, list[Record]] = {}
+    for row in schedule.records:
+        by_aircraft.setdefault(str(row["aircraft_id"]), []).append(row)
+    for rows in by_aircraft.values():
+        previous_destination: str | None = None
+        for row in sorted(rows, key=lambda item: str(item["scheduled_departure_utc"])):
+            origin = str(row["origin_airport"])
+            if previous_destination is not None and origin != previous_destination:
+                failures.append(f"Rotation discontinuity for aircraft {row['aircraft_id']} at {row['flight_id']}.")
+            previous_destination = str(row["destination_airport"])
+
+
+def _check_capacity_summary(capacity: Dataset, failures: list[str]) -> None:
+    for row in capacity.records:
+        requested = int(str(row["flights_requested"]))
+        scheduled = int(str(row["flights_scheduled"]))
+        unscheduled = int(str(row["flights_unscheduled"]))
+        if requested != scheduled + unscheduled:
+            failures.append(f"Capacity summary does not reconcile for {row['operating_date']}.")

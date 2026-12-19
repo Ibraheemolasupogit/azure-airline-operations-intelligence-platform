@@ -35,6 +35,7 @@ class GenerationSettings:
     demand_observation_days: tuple[int, ...]
     max_overbooking_ratio: float
     operating_window_hours: int | None
+    enterprise_extensions: bool
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,7 @@ class GenerationConfig:
                 "demand_observation_days": list(self.settings.demand_observation_days),
                 "max_overbooking_ratio": self.settings.max_overbooking_ratio,
                 "operating_window_hours": self.settings.operating_window_hours,
+                "enterprise_extensions": self.settings.enterprise_extensions,
             },
             "reference": {
                 "airports": list(self.airports),
@@ -154,6 +156,7 @@ def parse_generation_config(raw: dict[str, Any]) -> GenerationConfig:
             generation.get("operating_window_hours"),
             "generation.operating_window_hours",
         ),
+        enterprise_extensions=_bool(generation.get("enterprise_extensions", False), "generation.enterprise_extensions"),
     )
     airports = tuple(_list_of_mappings(reference, "airports"))
     routes = tuple(_list_of_mappings(reference, "routes"))
@@ -215,6 +218,7 @@ def with_overrides(
     flights_per_day: int | None = None,
     fleet: list[dict[str, object]] | None = None,
     operating_window_hours: int | None | object = _OVERRIDE_SENTINEL,
+    enterprise_extensions: bool | None = None,
 ) -> GenerationConfig:
     """Return a copy of config with explicit CLI overrides applied."""
     settings = config.settings
@@ -238,6 +242,9 @@ def with_overrides(
         demand_observation_days=settings.demand_observation_days,
         max_overbooking_ratio=settings.max_overbooking_ratio,
         operating_window_hours=resolved_operating_window_hours,
+        enterprise_extensions=(
+            settings.enterprise_extensions if enterprise_extensions is None else enterprise_extensions
+        ),
     )
     return GenerationConfig(
         settings=replaced,
@@ -265,6 +272,9 @@ def _validate_dimensions(config: GenerationConfig) -> None:
         code = _str(airport.get("code"), "airport.code")
         if not re.fullmatch(r"[A-Z]{3}", code):
             raise GenerationConfigurationError(f"Airport code must be three uppercase letters: {code}")
+        timezone = airport.get("timezone")
+        if timezone is not None and (not isinstance(timezone, str) or not timezone.strip()):
+            raise GenerationConfigurationError(f"Airport {code} timezone must be a non-empty IANA string when set.")
 
     for aircraft_type, metadata in config.aircraft_types.items():
         if aircraft_type not in SUPPORTED_AIRCRAFT_TYPES:

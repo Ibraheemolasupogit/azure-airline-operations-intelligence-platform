@@ -1,6 +1,6 @@
 delay_prediction:
   target: departure_delay_15_flag
-  delay_threshold_minutes: 75
+  delay_threshold_minutes: 15
   prediction_cutoff_minutes: 120
   output_root: outputs/delay_prediction
   model_root: outputs/models/delay_prediction

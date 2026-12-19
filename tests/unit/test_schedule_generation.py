@@ -18,7 +18,7 @@ def test_development_schedule_avoids_aircraft_overlaps() -> None:
     config = load_generation_config("configs/data_generation.yaml")
     result = generate_schedule(config, make_rng(config.settings.seed, "development-schedule"))
 
-    assert len(result.dataset.records) == config.settings.number_of_days * config.settings.flights_per_day
+    _assert_capacity_reconciles(config, result)
     _assert_no_aircraft_overlap(result.dataset)
 
 
@@ -43,7 +43,7 @@ def test_insufficient_fleet_capacity_is_reported_explicitly() -> None:
     result = generate_schedule(constrained, make_rng(constrained.settings.seed, "capacity-test"))
 
     assert len(result.dataset.records) < constrained.settings.flights_per_day
-    assert any("Insufficient fleet capacity" in warning for warning in result.warnings)
+    assert any("Insufficient fleet or network capacity" in warning for warning in result.warnings)
     _assert_no_aircraft_overlap(result.dataset)
 
 
@@ -52,7 +52,7 @@ def test_ci_profile_schedule_remains_compatible() -> None:
     result = generate_schedule(config, make_rng(config.settings.seed, "ci-schedule"))
 
     assert not result.warnings
-    assert len(result.dataset.records) == config.settings.number_of_days * config.settings.flights_per_day
+    _assert_capacity_reconciles(config, result)
     _assert_no_aircraft_overlap(result.dataset)
 
 
@@ -79,6 +79,13 @@ def test_development_profile_generation_and_validation_pass(tmp_path: Path, monk
 
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
+
+
+def _assert_capacity_reconciles(config, result) -> None:
+    requested = config.settings.number_of_days * config.settings.flights_per_day
+    scheduled = len(result.dataset.records)
+    unscheduled = sum(int(row["flights_unscheduled"]) for row in result.capacity_summary.records)
+    assert scheduled + unscheduled == requested
 
 
 def _assert_no_aircraft_overlap(schedule: Dataset) -> None:

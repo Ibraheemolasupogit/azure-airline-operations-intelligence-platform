@@ -31,19 +31,28 @@ def generate_delay_history(
     }
     records: list[Record] = []
     reactionary_by_aircraft: dict[str, int] = {}
+    previous_arrival_by_aircraft: dict[str, datetime] = {}
     alternate_airports = sorted(config.airport_codes)
     for flight in sorted(schedule.records, key=lambda row: str(row["scheduled_departure_utc"])):
         scheduled_departure = datetime.fromisoformat(str(flight["scheduled_departure_utc"]).replace("Z", "+00:00"))
         scheduled_arrival = datetime.fromisoformat(str(flight["scheduled_arrival_utc"]).replace("Z", "+00:00"))
         origin = str(flight["origin_airport"])
         destination = str(flight["destination_airport"])
-        weather_score = weather_impacts.get(origin, 0.0) / 3
-        airport_score = airport_impacts.get(origin, 0.0) / 4
+        weather_score = weather_impacts.get(origin, 0.0) / 5
+        airport_score = airport_impacts.get(origin, 0.0) / 6
         aircraft_score = aircraft_risk.get(str(flight["flight_id"]), 0.0) / 5
-        crew_score = float(crew_risk.get(str(flight["flight_id"]), 0))
-        reactionary = reactionary_by_aircraft.get(str(flight["aircraft_id"]), 0)
+        crew_score = float(crew_risk.get(str(flight["flight_id"]), 0)) / 5
+        aircraft_id = str(flight["aircraft_id"])
+        reactionary = reactionary_by_aircraft.get(aircraft_id, 0)
+        previous_arrival = previous_arrival_by_aircraft.get(aircraft_id)
+        if previous_arrival is not None:
+            ground_minutes = (scheduled_departure - previous_arrival).total_seconds() / 60
+            if ground_minutes >= 90:
+                reactionary = 0
+        operational_scale = 0.35 if config.settings.profile == "ci" else 1.0
         departure_delay = round(
-            rng.gauss(3, 9) + weather_score + airport_score + aircraft_score + crew_score + reactionary,
+            rng.gauss(0, 9)
+            + operational_scale * (weather_score + airport_score + aircraft_score + crew_score + reactionary),
         )
         departure_delay = max(-8, int(departure_delay))
         cancelled = departure_delay > 105 and rng.random() < 0.18
@@ -56,7 +65,9 @@ def generate_delay_history(
         actual_arrival = None if cancelled else scheduled_arrival + timedelta(minutes=arrival_delay)
         cause = _primary_cause(weather_score, airport_score, crew_score, aircraft_score, reactionary, rng)
         secondary = "reactionary" if reactionary > 15 and cause != "reactionary" else ""
-        reactionary_by_aircraft[str(flight["aircraft_id"])] = max(0, min(45, arrival_delay // 3))
+        reactionary_by_aircraft[aircraft_id] = max(0, min(18, arrival_delay // 8))
+        if actual_arrival is not None:
+            previous_arrival_by_aircraft[aircraft_id] = actual_arrival
         diversion_airport = ""
         if diverted:
             choices = [airport for airport in alternate_airports if airport not in {origin, destination}]

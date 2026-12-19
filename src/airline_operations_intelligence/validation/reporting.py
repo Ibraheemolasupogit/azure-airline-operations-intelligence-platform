@@ -195,15 +195,18 @@ def _quarantine_filename(dataset: str) -> str:
 
 
 def _rules_executed_for_dataset(dataset: str) -> list[str]:
-    prefix = {
+    prefix_map = {
         "flight_schedule.csv": "FS",
+        "schedule_capacity_summary.csv": "SCS",
         "passenger_demand.csv": "PD",
         "weather_events.csv": "WE",
         "aircraft_health.jsonl": "AH",
         "crew_operations.csv": "CR",
         "delay_history.csv": "DH",
         "airport_events.jsonl": "AE",
-    }[dataset]
+        "fare_revenue.csv": "FR",
+    }
+    prefix = prefix_map.get(dataset, "ENT")
     return ["MAN", f"{prefix}-SCHEMA", f"{prefix}-PK", f"{prefix}-BUSINESS", "REL"]
 
 

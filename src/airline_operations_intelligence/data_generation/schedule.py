@@ -1,18 +1,30 @@
-"""Synthetic flight schedule generation."""
+"""Synthetic flight schedule generation with timezone-aware operating-day semantics."""
 
 from __future__ import annotations
 
 import random
 from dataclasses import dataclass
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
+from airline_operations_intelligence.data_generation.airport_time import (
+    DAY_START_HOUR_LOCAL,
+    airport_timezone,
+    format_local_timestamp,
+    local_operating_window_utc,
+    origin_local_departure_date,
+)
 from airline_operations_intelligence.data_generation.config import GenerationConfig
 from airline_operations_intelligence.data_generation.models import Dataset, Record
 
-DAY_START_HOUR = 5
 MIN_TURNAROUND_MINUTES = 45
 MAX_TURNAROUND_MINUTES = 65
 MAX_DEPARTURE_JITTER_MINUTES = 18
+
+
+@dataclass
+class _AircraftState:
+    location_airport: str
+    available_utc: datetime
 
 
 @dataclass(frozen=True)
@@ -20,65 +32,98 @@ class ScheduleGenerationResult:
     """Generated schedule content plus explicit scheduling evidence."""
 
     dataset: Dataset
-    warnings: tuple[str, ...]
+    capacity_summary: Dataset
+    warnings: tuple[str, ...] = ()
 
 
 def generate_schedule(config: GenerationConfig, rng: random.Random) -> ScheduleGenerationResult:
-    """Generate one scheduled flight leg per row with non-overlapping aircraft assignments."""
+    """Generate flight legs with rotation continuity and origin-local operating dates."""
     records: list[Record] = []
+    capacity_rows: list[Record] = []
     warnings: list[str] = []
-    route_pool = _weighted_routes(config)
+    routes_by_origin: dict[str, list[dict[str, object]]] = {}
+    for route in config.routes:
+        origin = str(route["origin"])
+        routes_by_origin.setdefault(origin, []).append(route)
+
     fleet = sorted(config.fleet, key=lambda aircraft: str(aircraft["aircraft_id"]))
-    horizon_start = datetime.combine(config.settings.start_date, time(hour=DAY_START_HOUR), tzinfo=UTC)
-    aircraft_available = {
-        str(aircraft["aircraft_id"]): horizon_start + timedelta(minutes=(idx * 7) % 50)
+    horizon_start = datetime.combine(config.settings.start_date, time(hour=DAY_START_HOUR_LOCAL), tzinfo=UTC)
+    aircraft_state: dict[str, _AircraftState] = {
+        str(aircraft["aircraft_id"]): _AircraftState(
+            location_airport=str(aircraft["base_airport"]),
+            available_utc=horizon_start + timedelta(minutes=(idx * 7) % 50),
+        )
         for idx, aircraft in enumerate(fleet)
     }
     if not fleet:
         warnings.append("Fleet is empty; no flights were scheduled.")
-        return ScheduleGenerationResult(dataset=_empty_dataset(), warnings=tuple(warnings))
+        empty = _empty_dataset()
+        return ScheduleGenerationResult(
+            dataset=empty,
+            capacity_summary=_capacity_dataset(capacity_rows),
+            warnings=tuple(warnings),
+        )
 
     sequence = 0
+    total_requested = 0
+    total_scheduled = 0
+    total_unscheduled = 0
+    window_hours = config.settings.operating_window_hours
+
     for day_offset in range(config.settings.number_of_days):
         operating_date = config.settings.start_date + timedelta(days=day_offset)
-        day_anchor = datetime.combine(operating_date, time(hour=DAY_START_HOUR), tzinfo=UTC)
-        window_hours = config.settings.operating_window_hours
-        day_deadline = day_anchor + timedelta(hours=window_hours) if window_hours is not None else None
         scheduled_today = 0
-        while scheduled_today < config.settings.flights_per_day:
-            aircraft_id, feasible_departure = _select_aircraft(fleet, aircraft_available, day_anchor)
-            if day_deadline is not None and feasible_departure >= day_deadline:
-                unscheduled = config.settings.flights_per_day - scheduled_today
-                warnings.append(
-                    "Insufficient fleet capacity on "
-                    f"{operating_date.isoformat()}: could not schedule {unscheduled} of "
-                    f"{config.settings.flights_per_day} requested flights within the "
-                    f"{window_hours}-hour operating window "
-                    "without overlapping aircraft assignments."
-                )
-                break
+        unscheduled_today = 0
+        requested_today = config.settings.flights_per_day
+        total_requested += requested_today
+
+        for _ in range(requested_today):
+            candidate = _best_feasible_assignment(
+                config=config,
+                fleet=fleet,
+                aircraft_state=aircraft_state,
+                routes_by_origin=routes_by_origin,
+                operating_date=operating_date,
+                window_hours=window_hours,
+                rng=rng,
+            )
+            if candidate is None:
+                unscheduled_today += 1
+                total_unscheduled += 1
+                continue
 
             sequence += 1
             scheduled_today += 1
+            total_scheduled += 1
+            aircraft_id, route, scheduled_departure, block_minutes = candidate
             aircraft = config.fleet_map[aircraft_id]
-            route = rng.choice(route_pool)
-            aircraft_type = str(aircraft["aircraft_type"])
-            block_minutes = int(str(route["scheduled_block_minutes"])) + rng.randint(-8, 12)
-            scheduled_departure = feasible_departure + timedelta(minutes=rng.randint(0, MAX_DEPARTURE_JITTER_MINUTES))
+            destination = str(route["destination"])
+            origin = str(route["origin"])
+            origin_tz = airport_timezone(config.airports, origin)
+            destination_tz = airport_timezone(config.airports, destination)
             scheduled_arrival = scheduled_departure + timedelta(minutes=block_minutes)
-            aircraft_available[aircraft_id] = scheduled_arrival + timedelta(
-                minutes=MIN_TURNAROUND_MINUTES + rng.randint(0, MAX_TURNAROUND_MINUTES - MIN_TURNAROUND_MINUTES)
+            turnaround = MIN_TURNAROUND_MINUTES + rng.randint(0, MAX_TURNAROUND_MINUTES - MIN_TURNAROUND_MINUTES)
+            aircraft_state[aircraft_id] = _AircraftState(
+                location_airport=destination,
+                available_utc=scheduled_arrival + timedelta(minutes=turnaround),
             )
+            local_operating_date = origin_local_departure_date(scheduled_departure, origin_tz)
+            aircraft_type = str(aircraft["aircraft_type"])
             type_metadata = config.aircraft_types[aircraft_type]
             records.append(
                 {
                     "flight_id": f"FLT-{operating_date:%Y%m%d}-{sequence:05d}",
                     "flight_number": f"{config.carriers[0]}{1000 + sequence % 8000}",
-                    "operating_date": operating_date.isoformat(),
-                    "scheduled_departure_utc": scheduled_departure.isoformat().replace("+00:00", "Z"),
-                    "scheduled_arrival_utc": scheduled_arrival.isoformat().replace("+00:00", "Z"),
-                    "origin_airport": str(route["origin"]),
-                    "destination_airport": str(route["destination"]),
+                    "operating_date": local_operating_date.isoformat(),
+                    "utc_departure_date": scheduled_departure.astimezone(UTC).date().isoformat(),
+                    "scheduled_departure_utc": scheduled_departure.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+                    "scheduled_arrival_utc": scheduled_arrival.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+                    "scheduled_departure_local": format_local_timestamp(scheduled_departure, origin_tz),
+                    "scheduled_arrival_local": format_local_timestamp(scheduled_arrival, destination_tz),
+                    "origin_timezone": str(origin_tz.key),
+                    "destination_timezone": str(destination_tz.key),
+                    "origin_airport": origin,
+                    "destination_airport": destination,
                     "route_id": str(route["route_id"]),
                     "aircraft_id": aircraft_id,
                     "aircraft_type": aircraft_type,
@@ -88,39 +133,92 @@ def generate_schedule(config: GenerationConfig, rng: random.Random) -> ScheduleG
                     "arrival_terminal": f"T{1 + (sequence + 1) % 3}",
                     "service_type": str(route.get("service_type", "scheduled")),
                     "schedule_status": "scheduled",
+                    "requested_operating_date": operating_date.isoformat(),
                 }
             )
+            if local_operating_date != operating_date:
+                warnings.append(
+                    f"Internal consistency: flight {sequence} requested for {operating_date} "
+                    f"but origin-local operating date is {local_operating_date}."
+                )
 
-    return ScheduleGenerationResult(dataset=_dataset_from_records(records), warnings=tuple(warnings))
+        if unscheduled_today:
+            warnings.append(
+                f"Insufficient fleet or network capacity on {operating_date.isoformat()}: "
+                f"could not schedule {unscheduled_today} of {requested_today} requested flights "
+                "within origin-local operating windows without overlapping aircraft assignments "
+                "or violating aircraft location continuity."
+            )
+        capacity_rows.append(
+            {
+                "operating_date": operating_date.isoformat(),
+                "flights_requested": requested_today,
+                "flights_scheduled": scheduled_today,
+                "flights_unscheduled": unscheduled_today,
+                "fleet_size": len(fleet),
+                "operating_window_hours": window_hours if window_hours is not None else 24,
+            }
+        )
+
+    if total_unscheduled:
+        warnings.insert(
+            0,
+            f"Schedule capacity summary: {total_scheduled} scheduled, {total_unscheduled} unscheduled, "
+            f"{total_requested} requested across {config.settings.number_of_days} operating days.",
+        )
+
+    return ScheduleGenerationResult(
+        dataset=_dataset_from_records(records),
+        capacity_summary=_capacity_dataset(capacity_rows),
+        warnings=tuple(warnings),
+    )
 
 
-def _select_aircraft(
+def _best_feasible_assignment(
+    *,
+    config: GenerationConfig,
     fleet: list[dict[str, object]],
-    aircraft_available: dict[str, datetime],
-    day_anchor: datetime,
-) -> tuple[str, datetime]:
-    """Pick the fleet member that can depart earliest on the operating day."""
-    best_aircraft_id = ""
-    best_departure: datetime | None = None
+    aircraft_state: dict[str, _AircraftState],
+    routes_by_origin: dict[str, list[dict[str, object]]],
+    operating_date: date,
+    window_hours: int | None,
+    rng: random.Random,
+) -> tuple[str, dict[str, object], datetime, int] | None:
+    """Pick the earliest feasible aircraft, route, and departure for one flight request."""
+    best: tuple[datetime, str, dict[str, object], int] | None = None
     for aircraft in fleet:
         aircraft_id = str(aircraft["aircraft_id"])
-        feasible = max(aircraft_available[aircraft_id], day_anchor)
-        if best_departure is None or feasible < best_departure:
-            best_departure = feasible
-            best_aircraft_id = aircraft_id
-        elif feasible == best_departure and aircraft_id < best_aircraft_id:
-            best_aircraft_id = aircraft_id
-    if best_departure is None:
-        raise ValueError("Fleet must not be empty when selecting aircraft.")
-    return best_aircraft_id, best_departure
-
-
-def _weighted_routes(config: GenerationConfig) -> list[dict[str, object]]:
-    routes: list[dict[str, object]] = []
-    for route in config.routes:
-        popularity = max(1, int(float(route["popularity"]) * 10))
-        routes.extend([route] * popularity)
-    return routes
+        state = aircraft_state[aircraft_id]
+        origin_routes = routes_by_origin.get(state.location_airport, [])
+        if not origin_routes:
+            continue
+        for route in sorted(origin_routes, key=lambda item: str(item["route_id"])):
+            origin_tz = airport_timezone(config.airports, str(route["origin"]))
+            window_start, window_end = local_operating_window_utc(
+                operating_date,
+                origin_tz,
+                day_start_hour=DAY_START_HOUR_LOCAL,
+                window_hours=window_hours,
+            )
+            feasible_departure = max(state.available_utc, window_start)
+            if feasible_departure >= window_end:
+                continue
+            jitter = timedelta(minutes=rng.randint(0, MAX_DEPARTURE_JITTER_MINUTES))
+            candidate_departure = feasible_departure + jitter
+            if candidate_departure >= window_end:
+                continue
+            if origin_local_departure_date(candidate_departure, origin_tz) != operating_date:
+                continue
+            block_minutes = int(str(route["scheduled_block_minutes"])) + rng.randint(-8, 12)
+            route_id = str(route["route_id"])
+            if best is None or candidate_departure < best[0]:
+                best = (candidate_departure, aircraft_id, route, block_minutes)
+            elif candidate_departure == best[0] and (aircraft_id, route_id) < (best[1], str(best[2]["route_id"])):
+                best = (candidate_departure, aircraft_id, route, block_minutes)
+    if best is None:
+        return None
+    departure, aircraft_id, route, block_minutes = best
+    return aircraft_id, route, departure, block_minutes
 
 
 def _dataset_from_records(records: list[Record]) -> Dataset:
@@ -137,6 +235,18 @@ def _dataset_from_records(records: list[Record]) -> Dataset:
         },
         records=records,
         time_field="scheduled_departure_utc",
+    )
+
+
+def _capacity_dataset(records: list[Record]) -> Dataset:
+    return Dataset(
+        filename="schedule_capacity_summary.csv",
+        file_format="csv",
+        grain="one row per requested operating day",
+        primary_key="operating_date",
+        foreign_keys={},
+        records=records,
+        time_field="operating_date",
     )
 
 

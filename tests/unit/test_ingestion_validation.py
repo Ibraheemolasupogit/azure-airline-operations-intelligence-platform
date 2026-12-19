@@ -22,6 +22,7 @@ def test_source_discovery_and_readers_load_all_datasets(tmp_path: Path, monkeypa
     assert discovered.run_id == "reader-source"
     assert set(discovered.datasets) == {
         "flight_schedule.csv",
+        "schedule_capacity_summary.csv",
         "passenger_demand.csv",
         "weather_events.csv",
         "aircraft_health.jsonl",

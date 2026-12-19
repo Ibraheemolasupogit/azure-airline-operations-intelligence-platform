@@ -32,7 +32,7 @@ def test_delay_prediction_pipeline_outputs_and_determinism(
     second = predict_flight_delays(validation_report_dir=validation.report_dir, config=config, delay_run_id="delay-b")
 
     assert first.overall_status == "passed"
-    assert first.partition_row_counts == {"train": 13, "validation": 4, "test": 6}
+    assert first.partition_row_counts == {"train": 14, "validation": 4, "test": 6}
     manifest = json.loads(first.manifest_path.read_text(encoding="utf-8"))
     boundaries = manifest["partition_boundaries"]
     train_end = _parse_utc(boundaries["train_end"])

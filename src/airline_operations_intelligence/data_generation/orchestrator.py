@@ -80,6 +80,7 @@ def _generate_datasets(config: GenerationConfig) -> tuple[list[Dataset], list[st
     schedule_result = generate_schedule(config, make_rng(config.settings.seed, "schedule"))
     schedule = schedule_result.dataset
     schedule_warnings = list(schedule_result.warnings)
+    capacity_summary = schedule_result.capacity_summary
     weather = generate_weather_events(config, make_rng(config.settings.seed, "weather"))
     airport_events = generate_airport_events(config, make_rng(config.settings.seed, "airport_events"))
     demand = generate_passenger_demand(config, schedule, make_rng(config.settings.seed, "demand"))
@@ -104,4 +105,10 @@ def _generate_datasets(config: GenerationConfig) -> tuple[list[Dataset], list[st
         crew,
         make_rng(config.settings.seed, "delays"),
     )
-    return [schedule, demand, weather, aircraft_health, crew, delays, airport_events], schedule_warnings
+    core = [schedule, capacity_summary, demand, weather, aircraft_health, crew, delays, airport_events]
+    if config.settings.enterprise_extensions:
+        from airline_operations_intelligence.data_generation.enterprise import generate_enterprise_datasets  # noqa: PLC0415
+
+        enterprise_rng = make_rng(config.settings.seed, "enterprise")
+        core.extend(generate_enterprise_datasets(config, schedule, demand, delays, enterprise_rng))
+    return core, schedule_warnings

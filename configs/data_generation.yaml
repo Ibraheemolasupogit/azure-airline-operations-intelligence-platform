@@ -10,27 +10,34 @@ generation:
   demand_observation_days: [60, 30, 14, 7, 1]
   max_overbooking_ratio: 1.06
   operating_window_hours: null
+  enterprise_extensions: true
 
 reference:
   airports:
     - code: LHR
       name: Synthetic London Heathrow
       region: UK
+      timezone: Europe/London
     - code: AMS
       name: Synthetic Amsterdam Hub
       region: EU
+      timezone: Europe/Amsterdam
     - code: JFK
       name: Synthetic New York Gateway
       region: US
+      timezone: America/New_York
     - code: DXB
       name: Synthetic Dubai Hub
       region: ME
+      timezone: Asia/Dubai
     - code: MAD
       name: Synthetic Madrid Hub
       region: EU
+      timezone: Europe/Madrid
     - code: MAN
       name: Synthetic Manchester Airport
       region: UK
+      timezone: Europe/London
   routes:
     - route_id: LHR-AMS
       origin: LHR
@@ -122,6 +129,24 @@ reference:
     - aircraft_id: SYN-E190-001
       aircraft_type: E190
       base_airport: AMS
+    - aircraft_id: SYN-A321-002
+      aircraft_type: A321
+      base_airport: AMS
+    - aircraft_id: SYN-B738-002
+      aircraft_type: B737-800
+      base_airport: LHR
+    - aircraft_id: SYN-A320-003
+      aircraft_type: A320
+      base_airport: MAN
+    - aircraft_id: SYN-E190-002
+      aircraft_type: E190
+      base_airport: LHR
+    - aircraft_id: SYN-B789-002
+      aircraft_type: B787-9
+      base_airport: AMS
+    - aircraft_id: SYN-A320-004
+      aircraft_type: A320
+      base_airport: MAN
   carriers: [AO]
   crew_bases: [LHR, AMS, MAN]
   weather_event_probabilities:

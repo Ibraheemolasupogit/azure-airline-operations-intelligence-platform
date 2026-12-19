@@ -50,7 +50,7 @@ def build_data_dictionary(datasets: list[Dataset]) -> dict[str, Any]:
                 }
             )
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "synthetic_data_declaration": "No generated field contains personal data.",
         "fields": fields,
     }

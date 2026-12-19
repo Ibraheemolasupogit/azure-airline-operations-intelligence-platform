@@ -9,18 +9,22 @@ generation:
   anomaly_rate: 0.02
   demand_observation_days: [30, 7, 1]
   max_overbooking_ratio: 1.05
+  enterprise_extensions: false
 
 reference:
   airports:
     - code: LHR
       name: Synthetic London Heathrow
       region: UK
+      timezone: Europe/London
     - code: AMS
       name: Synthetic Amsterdam Hub
       region: EU
+      timezone: Europe/Amsterdam
     - code: MAN
       name: Synthetic Manchester Airport
       region: UK
+      timezone: Europe/London
   routes:
     - route_id: LHR-AMS
       origin: LHR
