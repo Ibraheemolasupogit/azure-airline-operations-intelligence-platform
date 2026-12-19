@@ -39,14 +39,17 @@ def generate_data(config: GenerationConfig, *, run_id: str | None = None) -> Gen
     try:
         output_root.mkdir(parents=True, exist_ok=True)
         tmp_dir.mkdir(parents=True)
-        datasets = _generate_datasets(config)
+        datasets, schedule_warnings = _generate_datasets(config)
         check_generation_invariants(config, datasets)
         written = [write_dataset(tmp_dir, dataset) for dataset in datasets]
         manifest = build_manifest(
             config=config,
             run_id=resolved_run_id,
             written_datasets=written,
-            warnings=["Generation invariants ran, but comprehensive governed validation is deferred to Milestone 3."],
+            warnings=[
+                "Generation invariants ran, but comprehensive governed validation is deferred to Milestone 3.",
+                *schedule_warnings,
+            ],
         )
         data_dictionary = build_data_dictionary(datasets)
         manifest_path = tmp_dir / "generation-manifest.json"
@@ -73,8 +76,10 @@ def generate_data(config: GenerationConfig, *, run_id: str | None = None) -> Gen
         raise
 
 
-def _generate_datasets(config: GenerationConfig) -> list[Dataset]:
-    schedule = generate_schedule(config, make_rng(config.settings.seed, "schedule"))
+def _generate_datasets(config: GenerationConfig) -> tuple[list[Dataset], list[str]]:
+    schedule_result = generate_schedule(config, make_rng(config.settings.seed, "schedule"))
+    schedule = schedule_result.dataset
+    schedule_warnings = list(schedule_result.warnings)
     weather = generate_weather_events(config, make_rng(config.settings.seed, "weather"))
     airport_events = generate_airport_events(config, make_rng(config.settings.seed, "airport_events"))
     demand = generate_passenger_demand(config, schedule, make_rng(config.settings.seed, "demand"))
@@ -99,4 +104,4 @@ def _generate_datasets(config: GenerationConfig) -> list[Dataset]:
         crew,
         make_rng(config.settings.seed, "delays"),
     )
-    return [schedule, demand, weather, aircraft_health, crew, delays, airport_events]
+    return [schedule, demand, weather, aircraft_health, crew, delays, airport_events], schedule_warnings

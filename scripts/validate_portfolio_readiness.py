@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+_SCRIPTS_DIR = Path(__file__).resolve().parent
 
 REQUIRED_FINAL_DOCS = (
     "docs/portfolio/portfolio-evidence-pack.md",
@@ -158,6 +161,8 @@ def _validate_generated_paths(root: Path, failures: list[str]) -> None:
         if not path.exists():
             continue
         for child in path.rglob("*"):
+            if _scan_boundaries().is_excluded_scan_path(child, root):
+                continue
             if child.name in ALLOWED_PLACEHOLDERS:
                 continue
             if child.is_dir() and not any(
@@ -169,9 +174,7 @@ def _validate_generated_paths(root: Path, failures: list[str]) -> None:
 
 def _validate_secret_like_files(root: Path, failures: list[str]) -> None:
     for name in FORBIDDEN_FILES:
-        for path in root.rglob(name):
-            if ".git" in path.parts:
-                continue
+        for path in _scan_boundaries().iter_scannable_rglob(root, name):
             if path.name == ".env.example":
                 continue
             failures.append(f"secret or environment-specific file present: {path.relative_to(root)}")
@@ -238,6 +241,22 @@ def _scannable_files(root: Path) -> list[Path]:
     for pattern in ("README.md", "CONTRIBUTING.md", "SECURITY.md", "Makefile", "docs/**/*.md", "infra/**/*.md"):
         paths.extend(path for path in root.glob(pattern) if path.is_file())
     return paths
+
+
+def _scan_boundaries() -> Any:
+    import importlib.util
+
+    module_name = "validation_scan_boundaries"
+    cached = sys.modules.get(module_name)
+    if cached is not None:
+        return cached
+    spec = importlib.util.spec_from_file_location(module_name, _SCRIPTS_DIR / "validation_scan_boundaries.py")
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Unable to load validation_scan_boundaries.")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def _make_target_body(text: str, target: str) -> str:

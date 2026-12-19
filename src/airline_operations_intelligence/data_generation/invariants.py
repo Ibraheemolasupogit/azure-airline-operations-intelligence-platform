@@ -27,6 +27,7 @@ def check_generation_invariants(config: GenerationConfig, datasets: list[Dataset
     aircraft_ids = set(config.fleet_map)
     airports = config.airport_codes
     route_pairs = {str(route["route_id"]): (str(route["origin"]), str(route["destination"])) for route in config.routes}
+    _check_aircraft_schedule_non_overlap(schedule, failures)
     for row in schedule.records:
         if row["origin_airport"] == row["destination_airport"]:
             failures.append("Schedule contains identical origin and destination.")
@@ -70,6 +71,20 @@ def check_generation_invariants(config: GenerationConfig, datasets: list[Dataset
 
     if failures:
         raise GenerationInvariantError("; ".join(sorted(set(failures))))
+
+
+def _check_aircraft_schedule_non_overlap(schedule: Dataset, failures: list[str]) -> None:
+    """Mirror validation rule FS-010 at generation time."""
+    aircraft_ids = sorted({str(row["aircraft_id"]) for row in schedule.records})
+    for aircraft_id in aircraft_ids:
+        aircraft_rows = [row for row in schedule.records if str(row["aircraft_id"]) == aircraft_id]
+        previous_arrival: datetime | None = None
+        for row in sorted(aircraft_rows, key=lambda item: str(item["scheduled_departure_utc"])):
+            departure = _parse_time(str(row["scheduled_departure_utc"]))
+            arrival = _parse_time(str(row["scheduled_arrival_utc"]))
+            if previous_arrival is not None and departure < previous_arrival:
+                failures.append(f"Schedule contains overlapping assignments for aircraft {aircraft_id} (FS-010).")
+            previous_arrival = arrival
 
 
 def _check_unique_primary_key(dataset: Dataset, failures: list[str]) -> None:

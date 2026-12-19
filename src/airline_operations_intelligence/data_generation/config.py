@@ -8,13 +8,14 @@ import re
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import yaml
 
 from airline_operations_intelligence.common.exceptions import GenerationConfigurationError
 
 DEFAULT_GENERATION_CONFIG_PATH = Path("configs/data_generation.yaml")
+_OVERRIDE_SENTINEL = object()
 
 SUPPORTED_AIRCRAFT_TYPES = {"A320", "A321", "B737-800", "B787-9", "E190"}
 
@@ -33,6 +34,7 @@ class GenerationSettings:
     anomaly_rate: float
     demand_observation_days: tuple[int, ...]
     max_overbooking_ratio: float
+    operating_window_hours: int | None
 
 
 @dataclass(frozen=True)
@@ -82,6 +84,7 @@ class GenerationConfig:
                 "anomaly_rate": self.settings.anomaly_rate,
                 "demand_observation_days": list(self.settings.demand_observation_days),
                 "max_overbooking_ratio": self.settings.max_overbooking_ratio,
+                "operating_window_hours": self.settings.operating_window_hours,
             },
             "reference": {
                 "airports": list(self.airports),
@@ -147,6 +150,10 @@ def parse_generation_config(raw: dict[str, Any]) -> GenerationConfig:
             minimum=1.0,
             maximum=1.2,
         ),
+        operating_window_hours=_optional_positive_int(
+            generation.get("operating_window_hours"),
+            "generation.operating_window_hours",
+        ),
     )
     airports = tuple(_list_of_mappings(reference, "airports"))
     routes = tuple(_list_of_mappings(reference, "routes"))
@@ -204,27 +211,40 @@ def with_overrides(
     seed: int | None = None,
     output_root: Path | None = None,
     overwrite: bool | None = None,
+    number_of_days: int | None = None,
+    flights_per_day: int | None = None,
+    fleet: list[dict[str, object]] | None = None,
+    operating_window_hours: int | None | object = _OVERRIDE_SENTINEL,
 ) -> GenerationConfig:
     """Return a copy of config with explicit CLI overrides applied."""
     settings = config.settings
+    resolved_operating_window_hours: int | None
+    if operating_window_hours is _OVERRIDE_SENTINEL:
+        resolved_operating_window_hours = settings.operating_window_hours
+    else:
+        resolved_operating_window_hours = cast(int | None, operating_window_hours)
+    replaced_fleet: tuple[dict[str, Any], ...] = (
+        config.fleet if fleet is None else tuple(cast(dict[str, Any], aircraft) for aircraft in fleet)
+    )
     replaced = GenerationSettings(
         profile=settings.profile,
         seed=settings.seed if seed is None else seed,
         start_date=settings.start_date,
-        number_of_days=settings.number_of_days,
-        flights_per_day=settings.flights_per_day,
+        number_of_days=settings.number_of_days if number_of_days is None else number_of_days,
+        flights_per_day=settings.flights_per_day if flights_per_day is None else flights_per_day,
         output_root=settings.output_root if output_root is None else _output_root(output_root),
         overwrite=settings.overwrite if overwrite is None else overwrite,
         anomaly_rate=settings.anomaly_rate,
         demand_observation_days=settings.demand_observation_days,
         max_overbooking_ratio=settings.max_overbooking_ratio,
+        operating_window_hours=resolved_operating_window_hours,
     )
     return GenerationConfig(
         settings=replaced,
         airports=config.airports,
         routes=config.routes,
         aircraft_types=config.aircraft_types,
-        fleet=config.fleet,
+        fleet=replaced_fleet,
         carriers=config.carriers,
         crew_bases=config.crew_bases,
         weather_event_probabilities=config.weather_event_probabilities,
@@ -314,6 +334,12 @@ def _positive_int(value: Any, key: str) -> int:
     if number <= 0:
         raise GenerationConfigurationError(f"{key} must be positive.")
     return number
+
+
+def _optional_positive_int(value: Any, key: str) -> int | None:
+    if value is None:
+        return None
+    return _positive_int(value, key)
 
 
 def _non_negative_int(value: Any, key: str) -> int:

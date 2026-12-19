@@ -15,7 +15,7 @@ def test_stable_id_and_seeded_rng_are_deterministic() -> None:
 
 def test_schedule_timestamps_and_route_consistency() -> None:
     config = load_generation_config("configs/data_generation_ci.yaml")
-    schedule = generate_schedule(config, make_rng(config.settings.seed, "schedule-test"))
+    schedule = generate_schedule(config, make_rng(config.settings.seed, "schedule-test")).dataset
     route_map = config.route_map
 
     assert len(schedule.records) == config.settings.number_of_days * config.settings.flights_per_day
@@ -30,7 +30,7 @@ def test_schedule_timestamps_and_route_consistency() -> None:
 
 def test_passenger_demand_bounds() -> None:
     config = load_generation_config("configs/data_generation_ci.yaml")
-    schedule = generate_schedule(config, make_rng(config.settings.seed, "schedule-test"))
+    schedule = generate_schedule(config, make_rng(config.settings.seed, "schedule-test")).dataset
     demand = generate_passenger_demand(config, schedule, make_rng(config.settings.seed, "demand-test"))
 
     for row in demand.records:

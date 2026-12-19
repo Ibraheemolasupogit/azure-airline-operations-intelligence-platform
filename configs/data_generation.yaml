@@ -9,6 +9,7 @@ generation:
   anomaly_rate: 0.015
   demand_observation_days: [60, 30, 14, 7, 1]
   max_overbooking_ratio: 1.06
+  operating_window_hours: null
 
 reference:
   airports:

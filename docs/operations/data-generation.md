@@ -11,6 +11,15 @@ Configuration values are validated for dates, positive counts, probabilities, du
 codes, duplicate aircraft IDs, route airport references, supported aircraft types, seating
 capacity, sensor ranges, and output-root boundaries.
 
+### Aircraft scheduling
+
+Flight times are generated with **global per-aircraft availability** so assignments do not
+overlap (aligned with validation rule FS-010). Optional `generation.operating_window_hours`
+limits how far beyond each operating day’s anchor departures may be placed; when the fleet
+cannot satisfy `flights_per_day` inside that window, the manifest records an explicit capacity
+warning and schedules fewer rows. The development profile sets `operating_window_hours: null` so
+long-haul mixes can complete the requested daily flight count without weakening validation.
+
 ## Generate Data
 
 ```bash

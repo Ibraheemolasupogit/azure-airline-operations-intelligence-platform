@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -31,13 +32,19 @@ def test_delay_prediction_pipeline_outputs_and_determinism(
     second = predict_flight_delays(validation_report_dir=validation.report_dir, config=config, delay_run_id="delay-b")
 
     assert first.overall_status == "passed"
-    assert first.partition_row_counts == {"train": 14, "validation": 4, "test": 6}
+    assert first.partition_row_counts == {"train": 13, "validation": 4, "test": 6}
+    manifest = json.loads(first.manifest_path.read_text(encoding="utf-8"))
+    boundaries = manifest["partition_boundaries"]
+    train_end = _parse_utc(boundaries["train_end"])
+    validation_start = _parse_utc(boundaries["validation_start"])
+    validation_end = _parse_utc(boundaries["validation_end"])
+    test_start = _parse_utc(boundaries["test_start"])
+    assert train_end < validation_start < validation_end <= test_start
     assert first.champion_model_id in {
         "majority_class_baseline",
         "route_historical_rate_baseline",
         "logistic_regression",
     }
-    manifest = json.loads(first.manifest_path.read_text(encoding="utf-8"))
     assert manifest["source_validation_run_id"] == "delay-validation"
     assert manifest["target"]["prediction_grain"] == "scheduled_flight"
     assert "Feature names exclude" in manifest["leakage_checks"][0]
@@ -108,6 +115,10 @@ def _business_rows(path: Path) -> list[dict[str, str]]:
     for row in rows:
         row["delay_run_id"] = "<run>"
     return rows
+
+
+def _parse_utc(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
 def _repo_root() -> Path:

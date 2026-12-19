@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+_SCRIPTS_DIR = Path(__file__).resolve().parent
 REQUIRED_DOCS = (
     "docs/azure/azure-target-architecture.md",
     "docs/azure/azure-service-mapping.md",
@@ -201,7 +203,7 @@ def _validate_static_safety(root: Path, failures: list[str]) -> None:
             if pattern.search(text):
                 failures.append(f"forbidden deployment or credential pattern {label} found in {path.relative_to(root)}")
     for pattern in ("*.tfstate", "*.tfvars", "*.tfvars.json", ".env", "*.pem", "*.key"):
-        for path in root.rglob(pattern):
+        for path in _scan_boundaries().iter_scannable_rglob(root, pattern):
             if path.name.endswith(".example"):
                 continue
             failures.append(f"unsafe infrastructure or secret-like file present: {path.relative_to(root)}")
@@ -241,6 +243,22 @@ def _reject_secret_like_values(value: Any, failures: list[str]) -> None:
 
 def _guid_pattern() -> re.Pattern[str]:
     return re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.IGNORECASE)
+
+
+def _scan_boundaries() -> Any:
+    import importlib.util
+
+    module_name = "validation_scan_boundaries"
+    cached = sys.modules.get(module_name)
+    if cached is not None:
+        return cached
+    spec = importlib.util.spec_from_file_location(module_name, _SCRIPTS_DIR / "validation_scan_boundaries.py")
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Unable to load validation_scan_boundaries.")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 if __name__ == "__main__":
